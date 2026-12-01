@@ -1,0 +1,39 @@
+# svge-ai/skiko: what this fork carries
+
+JetBrains' [skiko](https://github.com/JetBrains/skiko) at `v0.150.1` (`3956e98`, the version Compose Multiplatform 1.12.1 uses) plus one small patch, on the branch `svge-main`. Apache-2.0, as upstream (`LICENSE`, `NOTICE`).
+
+The branch `master` mirrors upstream untouched; it is only ever fast-forwarded from JetBrains/skiko. `svge-main` is the default branch: upstream's tag plus the patch below, rebased onto each new upstream point we move to. Published builds come from `svge-main`.
+
+## The patch (2 files, about 85 lines)
+
+- `skiko/src/nativeJsMain/cpp/MetalTextureImage.cc` (new): `org_jetbrains_skia_Image__1nMakeFromMetalTexture`.
+- `skiko/src/commonMain/kotlin/org/jetbrains/skia/Image.kt`: `Image.makeFromMetalTexture(texturePtr, imageInfo)` and its external binding.
+
+**What it adds:** an `SkImage` whose pixels are an existing Metal texture (`id<MTLTexture>`), wrapped only when the image is drawn, on whatever GPU context draws it. It lets a Compose element show pixels that another renderer (a game engine, for example) draws straight into on the GPU, with no CPU copy.
+
+**Why a generator instead of `Image.adoptTextureFrom`:** Compose Multiplatform on iOS records each frame into an `SkPicture` and replays it on a rendering queue onto its own private Metal `DirectContext` (`SurfaceMetalRedrawer`, `LegacyMetalRedrawer`: `private val context = DirectContext.makeMetal(...)`, inside `internal` classes). Code that draws an image never sees that context, and skiko only makes `BackendTexture`s from GL. A texture generator is asked for its texture at replay, with the replaying context, and returns a borrowed `GrBackendTexture`.
+
+**Public Skia API only:** `GrExternalTextureGenerator` (its header: "External clients should override GrExternalTextureGenerator instead"), `SkImages::DeferredFromTextureGenerator`, `GrBackendTextures::MakeMtl`. All are already compiled into the prebuilt Skia (m150) that skiko's iOS build links, so the patch is bridge code only.
+
+**The caller's contract:** the image retains the texture; its contents must not change while a frame that draws it is in flight (for example, rotate several IOSurface-backed textures, with a GPU fence before each hand-over). Metal targets only (iOS, macOS native); elsewhere it throws.
+
+## Building
+
+```
+JAVA_HOME=$(/usr/libexec/java_home -v 17) ./gradlew --no-daemon -Pdeploy.version=0.150.1.1 -Pdeploy.release=true \
+  -Pskiko.native.enabled=true -Pskiko.awt.enabled=true -Pskiko.native.ios.enabled=true \
+  -Pskiko.native.ios.arm64.enabled=true -Pskiko.native.ios.simulatorArm64.enabled=true \
+  :skiko:publishIosArm64PublicationToMavenLocal :skiko:publishIosSimulatorArm64PublicationToMavenLocal
+```
+
+- **Keep `skiko.awt.enabled=true`.** With only iOS targets on, skiko's `commonMain` stops being common and fails (`@OptionalExpectation can only be used in common module sources`). The desktop target is not built by these tasks.
+- It builds the bridge only: JetBrains' prebuilt Skia m150 is downloaded.
+- An app that uses the patched skiko depends on one version of it for every target it has (Android, iOS, desktop, web), so a release publishes the full set of skiko artifacts at one version. An explicit dependency on the iOS artifacts alone raises skiko's version for every platform of the app.
+
+## Using the image
+
+`Image.makeFromMetalTexture` gives a GPU-only image. Do not turn it into a Compose `ImageBitmap` (`toComposeImageBitmap()` reads its pixels into a raster copy, which comes out empty): draw it on Compose's Skia canvas, `drawContext.canvas.nativeCanvas.drawImageRect(image, src, dst, sampling, paint, strict)`.
+
+## Moving to a later skiko
+
+Rebase `svge-main` onto the new upstream tag (`master` has it once the sync has run). If Skia renames `GrExternalTextureGenerator` or `GrBackendTextures::MakeMtl`, the C++ file is the only place to follow it.
