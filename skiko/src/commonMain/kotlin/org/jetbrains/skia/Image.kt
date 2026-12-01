@@ -153,6 +153,26 @@ class Image internal constructor(ptr: NativePointer) : RefCnt(ptr), IHasImageInf
          *
          * @throws RuntimeException - if nullPtr is returned.
          */
+        /**
+         * An image whose pixels are an existing Metal texture
+         * (id<MTLTexture>), wrapped only when the image is drawn, on whatever GPU context draws it (a texture
+         * generator: no copy). It works through a recorded Picture replayed on another context (Compose iOS).
+         * The image retains the texture; its contents must not change while a frame that draws it is in flight.
+         * Metal targets only (iOS, macOS native); elsewhere it throws.
+         *
+         * @param texturePtr  id<MTLTexture>, as a pointer
+         * @param imageInfo   its size, and a colour type matching its pixel format (BGRA8 -> BGRA_8888)
+         */
+        fun makeFromMetalTexture(texturePtr: NativePointer, imageInfo: ImageInfo): Image {
+            Stats.onNativeCall()
+            val ptr = _nMakeFromMetalTexture(
+                texturePtr, imageInfo.width, imageInfo.height,
+                imageInfo.colorInfo.colorType.ordinal, imageInfo.colorInfo.alphaType.ordinal
+            )
+            if (ptr == NullPointer) throw RuntimeException("Failed to Image::makeFromMetalTexture (Metal only)")
+            return Image(ptr)
+        }
+
         fun adoptTextureFrom(
             context: DirectContext,
             backendTexture: BackendTexture,
@@ -484,6 +504,11 @@ private external fun _nReadPixelsBitmap(
 
 @ExternalSymbolName("org_jetbrains_skia_Image__1nReadPixelsPixmap")
 private external fun _nReadPixelsPixmap(ptr: NativePointer, pixmapPtr: NativePointer, srcX: Int, srcY: Int, cache: Boolean): Boolean
+
+@ExternalSymbolName("org_jetbrains_skia_Image__1nMakeFromMetalTexture")
+private external fun _nMakeFromMetalTexture(
+    texturePtr: NativePointer, width: Int, height: Int, colorType: Int, alphaType: Int
+): NativePointer
 
 @ExternalSymbolName("org_jetbrains_skia_Image__1nAdoptTextureFrom")
 external fun _nAdoptTextureFrom(
