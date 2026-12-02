@@ -1,0 +1,145 @@
+# SVGE-only workflow. Keep this file on svge-main.
+#
+# Publishes this fork's skiko to GitHub Packages (the Maven registry of this repository) at one version for every
+# target an app that takes the patched skiko needs: Android, iOS (device and Apple-silicon simulator), the JVM
+# (desktop, with the Linux x64 and macOS arm64 runtimes) and the web (wasm). An app cannot take a patched skiko on
+# one target and upstream's on the others, so they are published together at the same version.
+#
+# Manual only. Run it with dry_run first: that builds everything and publishes into the build's own folder, so a
+# failure costs nothing. A real run writes packages, and GitHub Packages does not let a version be written twice:
+# if a real run fails part way, run again with the next version.
+#
+# The version takes a fourth number after upstream's (0.150.1 -> 0.150.1.1), so a build tool that resolves to the
+# highest version picks it over the one Compose Multiplatform asks for. A suffix such as -1 would sort below it.
+#
+# Actions are the organisation's own forks, pinned by full commit SHA; everything else is inline. Upstream's
+# composite actions (.github/actions) are not used here because they call actions the organisation does not allow.
+name: Publish to GitHub Packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to publish, upstream's with a fourth number (0.150.1.1)"
+        required: true
+        default: "0.150.1.1"
+      dry_run:
+        description: "Build and publish into the build's own folder only; write no package"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: svge-publish
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+  # Where the build's "ComposeRepo" repository points (skiko/buildSrc, publishing.kt): this repository's registry.
+  COMPOSE_REPO_URL: https://maven.pkg.github.com/${{ github.repository }}
+  COMPOSE_REPO_USERNAME: ${{ github.actor }}
+  COMPOSE_REPO_KEY: ${{ secrets.GITHUB_TOKEN }}
+  # A dry run publishes to the build's own folder (the "BuildRepo" repository) and writes no package.
+  TO: ${{ inputs.dry_run && 'BuildRepo' || 'ComposeRepo' }}
+
+jobs:
+  check:
+    name: Check the request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Refuse a real publish from any branch but svge-main, and a version of the wrong shape
+        run: |
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::the version must be upstream's with a fourth number, like 0.150.1.1; got '$VERSION'"; exit 1
+          fi
+          if [ "${{ inputs.dry_run }}" != "true" ] && [ "$GITHUB_REF" != "refs/heads/svge-main" ]; then
+            echo "::error::a real publish runs from svge-main only; this is $GITHUB_REF"; exit 1
+          fi
+          echo "version $VERSION, to $TO, from $GITHUB_REF at $GITHUB_SHA"
+
+  # The root module (its metadata names every target), iOS, the JVM API and the macOS arm64 runtime.
+  apple:
+    name: Root, iOS, JVM API, macOS runtime
+    needs: check
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: svge-ai/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+      - name: Tools
+        run: |
+          brew install llvm
+          echo "JAVA_HOME=$JAVA_HOME_21_arm64" >> "$GITHUB_ENV"
+      - name: Build and publish
+        run: |
+          # Every target is switched on so that the root module's metadata lists them all; only these are built here.
+          tasks=""
+          for p in KotlinMultiplatform IosArm64 IosSimulatorArm64 Awt AwtRuntimeElements SkikoJvmRuntimeMacosArm64; do
+            tasks="$tasks :skiko:publish${p}PublicationTo${TO}Repository"
+          done
+          ./gradlew --no-daemon --stacktrace \
+            -Pdeploy.version="$VERSION" -Pdeploy.release=true \
+            -Pskiko.native.enabled=true -Pskiko.awt.enabled=true -Pskiko.android.enabled=true -Pskiko.wasm.enabled=true \
+            -Pskiko.native.ios.enabled=true -Pskiko.native.ios.arm64.enabled=true -Pskiko.native.ios.simulatorArm64.enabled=true \
+            -Pskiko.arch=arm64 $tasks
+      - name: What a dry run made
+        if: inputs.dry_run
+        run: find . -type d -path '*/build/repo/org/jetbrains/skiko/*' -maxdepth 8 -name "$VERSION" | sort
+
+  # Android (the library and its two runtimes) and the JVM's Linux x64 runtime, in upstream's own build image.
+  linux:
+    name: Android, Linux runtime
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: svge-ai/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+      - name: Free up space on the runner
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Build upstream's Linux image
+        run: docker build -t skiko-linux-compat skiko/docker/linux-compat
+      - name: Build and publish
+        run: |
+          tasks=""
+          for p in Android SkikoJvmRuntimeAndroidArm64 SkikoJvmRuntimeAndroidX64 SkikoJvmRuntimeLinuxX64; do
+            tasks="$tasks :skiko:publish${p}PublicationTo${TO}Repository"
+          done
+          docker run --rm -v "$GITHUB_WORKSPACE":/workspace -w /workspace \
+            -e COMPOSE_REPO_URL -e COMPOSE_REPO_USERNAME -e COMPOSE_REPO_KEY \
+            skiko-linux-compat bash -c "./gradlew --no-daemon --stacktrace \
+              -Pdeploy.version=$VERSION -Pdeploy.release=true \
+              -Pskiko.android.enabled=true -Pskiko.awt.enabled=true -Pskiko.arch=x64 $tasks"
+      - name: What a dry run made
+        if: inputs.dry_run
+        run: sudo find . -type d -path '*/build/repo/org/jetbrains/skiko/*' -maxdepth 8 -name "$VERSION" | sort
+
+  # The web: the wasm and JS libraries and the wasm runtime, in upstream's own emscripten image.
+  web:
+    name: Web
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: svge-ai/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+      - name: Free up space on the runner
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Build upstream's emscripten image
+        run: docker build -t skiko-linux-emscripten skiko/docker/linux-emscripten-amd64
+      - name: Build and publish
+        run: |
+          tasks=""
+          for p in WasmJs Js SkikoWasmRuntime; do
+            tasks="$tasks :skiko:publish${p}PublicationTo${TO}Repository"
+          done
+          docker run --rm -v "$GITHUB_WORKSPACE":/workspace -w /workspace \
+            -e COMPOSE_REPO_URL -e COMPOSE_REPO_USERNAME -e COMPOSE_REPO_KEY \
+            skiko-linux-emscripten bash -c "./gradlew --no-daemon --stacktrace \
+              -Pdeploy.version=$VERSION -Pdeploy.release=true \
+              -Pskiko.wasm.enabled=true $tasks"
+      - name: What a dry run made
+        if: inputs.dry_run
+        run: sudo find . -type d -path '*/build/repo/org/jetbrains/skiko/*' -maxdepth 8 -name "$VERSION" | sort

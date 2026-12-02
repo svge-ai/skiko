@@ -30,6 +30,14 @@ JAVA_HOME=$(/usr/libexec/java_home -v 17) ./gradlew --no-daemon -Pdeploy.version
 - It builds the bridge only: JetBrains' prebuilt Skia m150 is downloaded.
 - An app that uses the patched skiko depends on one version of it for every target it has (Android, iOS, desktop, web), so a release publishes the full set of skiko artifacts at one version. An explicit dependency on the iOS artifacts alone raises skiko's version for every platform of the app.
 
+## Publishing
+
+`.github/workflows/svge-publish.yml` (manual; on `svge-main` only for a real run) publishes one version for every target an app needs, to this repository's GitHub Packages registry (`https://maven.pkg.github.com/svge-ai/skiko`): the root module, iOS (device and Apple-silicon simulator), Android with its two runtimes, the JVM API with the Linux x64 and macOS arm64 runtimes, and the web (wasm, JS and the wasm runtime). Run it with `dry_run` first; a version cannot be written twice.
+
+The version is upstream's with a fourth number (`0.150.1.1`), so a build that resolves to the highest version takes it over the one Compose Multiplatform asks for. Not published: iOS x64, tvOS, the macOS and Linux native targets, and the Windows, macOS x64 and Linux arm64 JVM runtimes. The root module's metadata names them all the same, so a project with one of those targets will not resolve; add its publication to the workflow first.
+
+Reading a package from GitHub Packages needs a token with `read:packages`, also for a public repository.
+
 ## Using the image
 
 `Image.makeFromMetalTexture` gives a GPU-only image. Do not turn it into a Compose `ImageBitmap` (`toComposeImageBitmap()` reads its pixels into a raster copy, which comes out empty): draw it on Compose's Skia canvas, `drawContext.canvas.nativeCanvas.drawImageRect(image, src, dst, sampling, paint, strict)`.
