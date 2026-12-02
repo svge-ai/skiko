@@ -34,7 +34,7 @@ JAVA_HOME=$(/usr/libexec/java_home -v 17) ./gradlew --no-daemon -Pdeploy.version
 
 `.github/workflows/svge-publish.yml` (manual; on `svge-main` only for a real run) publishes one version for every target an app needs, to this repository's GitHub Packages registry (`https://maven.pkg.github.com/svge-ai/skiko`): the root module, iOS (device and Apple-silicon simulator), Android with its two runtimes, the JVM API with the Linux x64 and macOS arm64 runtimes, and the web (wasm, JS and the wasm runtime). Run it with `dry_run` first; a version cannot be written twice.
 
-The version is upstream's with a fourth number (`0.150.1.1`), so a build that resolves to the highest version takes it over the one Compose Multiplatform asks for. Not published: iOS x64, tvOS, the macOS and Linux native targets, and the Windows, macOS x64 and Linux arm64 JVM runtimes. The root module's metadata names them all the same, so a project with one of those targets will not resolve; add its publication to the workflow first.
+The version is upstream's with a fourth number (`0.150.1.1`), so a build that resolves to the highest version takes it over the one Compose Multiplatform asks for. Not published: iOS x64, tvOS, the macOS and Linux native targets, and the Windows, macOS x64 and Linux arm64 JVM runtimes. The root module's metadata names them all the same, so a project with one of those targets will not resolve; add its publication to the workflow first. In practice: a desktop (JVM) build that takes this skiko runs on an Apple-silicon Mac and on Linux x64, and not on an Intel Mac, on Linux arm64 or on Windows.
 
 Reading a package from GitHub Packages needs a token with `read:packages`, also for a public repository.
 
