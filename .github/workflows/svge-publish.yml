@@ -127,8 +127,17 @@ jobs:
       - uses: svge-ai/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
       - name: Free up space on the runner
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
-      - name: Build upstream's emscripten image
-        run: docker build -t skiko-linux-emscripten skiko/docker/linux-emscripten-amd64
+      # Upstream's image clones emsdk at its newest commit, which now needs Python 3.10; the image's Ubuntu 20.04
+      # has 3.8. The clone is held to emsdk's own tag for the emscripten the image installs (4.0.7), which runs on
+      # 3.8. Done here, on a copy of the Dockerfile: upstream's file is not changed.
+      - name: Build upstream's emscripten image, with emsdk held to its 4.0.7 tag
+        run: |
+          src=skiko/docker/linux-emscripten-amd64/Dockerfile
+          grep -q '^ENV EMSDK_VER=4.0.7$' "$src" || { echo "::error::upstream's image no longer installs emscripten 4.0.7; move the emsdk commit below with it"; exit 1; }
+          sed -e 's|git clone https://github.com/emscripten-core/emsdk.git $EMSDK_DIR \&\& \\|git clone https://github.com/emscripten-core/emsdk.git $EMSDK_DIR \&\& git -C $EMSDK_DIR checkout c69d433d8509c5c64564c2f0d054bf102a5cf67e \&\& \\|' "$src" > "$RUNNER_TEMP/Dockerfile.emscripten"
+          grep -q 'checkout c69d433d8509c5c64564c2f0d054bf102a5cf67e' "$RUNNER_TEMP/Dockerfile.emscripten" || { echo "::error::the emsdk clone line in upstream's Dockerfile has changed; the pin was not applied"; exit 1; }
+          docker build -t skiko-linux-emscripten -f "$RUNNER_TEMP/Dockerfile.emscripten" skiko/docker/linux-emscripten-amd64
+          docker run --rm skiko-linux-emscripten bash -c 'emcc --version | head -1; python3 --version'
       - name: Build and publish
         run: |
           tasks=""
